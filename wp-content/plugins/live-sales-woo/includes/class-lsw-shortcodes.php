@@ -45,6 +45,7 @@ class LSW_Shortcodes {
 
 	private static function enqueue_shared_assets( string $default_view ): void {
 		wp_enqueue_style( 'lsw-app-css', LSW_PLUGIN_URL . 'assets/css/app.css', array(), LSW_VERSION );
+		wp_enqueue_style( 'lsw-live-css', LSW_PLUGIN_URL . 'assets/css/live.css', array( 'lsw-app-css' ), LSW_VERSION );
 		wp_enqueue_script( 'lsw-i18n-js', LSW_PLUGIN_URL . 'assets/js/i18n.js', array(), LSW_VERSION, true );
 		wp_enqueue_script( 'lsw-app-js', LSW_PLUGIN_URL . 'assets/js/app.js', array( 'lsw-i18n-js' ), LSW_VERSION, true );
 
@@ -91,6 +92,7 @@ class LSW_Shortcodes {
 			<meta name="viewport" content="width=device-width, initial-scale=1">
 			<title><?php echo esc_html__( 'Portal do Cliente — LiveCommerce Woo', 'live-sales-woo' ); ?></title>
 			<link rel="stylesheet" href="<?php echo esc_url( LSW_PLUGIN_URL . 'assets/css/app.css?ver=' . LSW_VERSION ); ?>">
+			<link rel="stylesheet" href="<?php echo esc_url( LSW_PLUGIN_URL . 'assets/css/live.css?ver=' . LSW_VERSION ); ?>">
 		</head>
 		<body class="lsw-standalone-body">
 			<div id="lsw-app-root" data-initial-view="portal" data-portal-mode="1"></div>
@@ -128,6 +130,7 @@ class LSW_Shortcodes {
 			<meta name="viewport" content="width=device-width, initial-scale=1">
 			<title><?php echo esc_html__( 'Checkout Personalizado — Live Commerce', 'live-sales-woo' ); ?></title>
 			<link rel="stylesheet" href="<?php echo esc_url( LSW_PLUGIN_URL . 'assets/css/app.css?ver=' . LSW_VERSION ); ?>">
+			<link rel="stylesheet" href="<?php echo esc_url( LSW_PLUGIN_URL . 'assets/css/live.css?ver=' . LSW_VERSION ); ?>">
 		</head>
 		<body class="lsw-standalone-body">
 			<div id="lsw-app-root" data-initial-view="checkout" data-checkout-token="<?php echo esc_attr( $token ); ?>"></div>

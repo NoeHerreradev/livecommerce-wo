@@ -14,6 +14,7 @@ $default_view = $is_portal ? 'portal' : 'live';
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title><?php echo $is_portal ? 'Portal do Cliente — LiveCommerce Woo' : 'LiveCommerce Woo — Loja Virtual & Painel de Vendas ao Vivo'; ?></title>
 	<link rel="stylesheet" href="/plugin-assets/css/app.css">
+	<link rel="stylesheet" href="/plugin-assets/css/live.css">
 </head>
 <body class="lsw-standalone-body">
 	<div id="lsw-app-root" data-initial-view="<?php echo esc_attr( $default_view ); ?>"<?php echo $is_portal ? ' data-portal-mode="1"' : ''; ?>></div>
