@@ -29,6 +29,7 @@
     selectedEventId: 0,
     quickCustomerId: 0,
     quickProductKey: '',
+    liveFilter: 'all',
     events: [],
     offers: [],
     products: [],
@@ -52,7 +53,7 @@
 
   function translateOfferBadge(rawBadge) {
     const normalized = String(rawBadge || '').trim().toLowerCase();
-    if (!normalized || normalized.includes('preço') || normalized.includes('precio') || normalized.includes('live price')) {
+    if (!normalized || normalized.includes('preço') || normalized.includes('precio') || normalized.includes('live price') || normalized.includes('oferta live')) {
       return t('badgeLivePrice');
     }
     if (normalized.includes('relâmpago') || normalized.includes('relámpago') || normalized.includes('flash')) {
@@ -87,7 +88,8 @@
       else if (k === 'text') node.textContent = String(v);
       else if (k === 'dataset') {
         for (const [dk, dv] of Object.entries(v)) {
-          node.dataset[dk] = String(dv);
+          if (dk.includes('-')) node.setAttribute(`data-${dk}`, String(dv));
+          else node.dataset[dk] = String(dv);
         }
       } else if (k.startsWith('on') && typeof v === 'function') {
         node.addEventListener(k.slice(2).toLowerCase(), v);
@@ -239,9 +241,9 @@
     return svg;
   }
 
-  function openModal(title, bodyBuilder) {
+  function openModal(title, bodyBuilder, opts = {}) {
     const dialog = el('dialog', {
-      className: 'lsw-dialog',
+      className: ['lsw-dialog', opts.className].filter(Boolean).join(' '),
       closedby: 'any',
       'aria-labelledby': 'lsw-modal-title'
     });
@@ -281,7 +283,7 @@
     return dialog;
   }
 
-  function saveCart() {
+    function saveCart() {
     localStorage.setItem('lsw_cart', JSON.stringify(state.cart));
   }
 
@@ -293,9 +295,18 @@
     const mins = Math.floor(totalSec / 60);
     const secs = totalSec % 60;
     const mmss = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    const hours = Math.floor(mins / 60);
+    const time = hours > 0
+      ? `${String(hours).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+      : mmss;
     return {
       expired: false,
-      text: t('reservedCountdown').replace('{time}', mmss)
+      text: t('reservedCountdown').replace('{time}', time),
+      ms,
+      totalSec,
+      remaining: totalSec,
+      mmss: time,
+      label: time
     };
   }
 
@@ -706,73 +717,162 @@
     ]);
   }
 
-  function openCartModal() {
-    openModal(`🛒 ${t('cartButton')}`, (dialog) => {
+
+function openCartModal() {
+    openModal(t('cartButton'), (dialog) => {
       if (!state.cart.length) {
-        return el('div', {}, [
-          el('p', { className: 'lsw-subtitle', text: t('emptyCart') }),
-          el('button', { type: 'button', className: 'lsw-btn', style: 'margin-top:0.75rem;', text: t('close'), onClick: () => dialog.close() })
+        return el('div', { className: 'lsw-cart-empty' }, [
+          el('div', { className: 'lsw-cart-empty-icon', 'aria-hidden': 'true' }, [icon('bag', 40)]),
+          el('h2', { className: 'lsw-cart-empty-title', text: t('cartEmptyTitle') }),
+          el('p', { className: 'lsw-cart-empty-text', text: t('cartEmptyText') }),
+          el('button', { type: 'button', className: 'lsw-btn lsw-btn-primary', text: t('cartContinue'), onClick: () => dialog.close() })
         ]);
       }
 
-      const itemsWrap = el('div', { className: 'lsw-order-items-edit' });
+      const itemsWrap = el('div', { className: 'lsw-cart-items' });
       let deliveryMethod = 'delivery';
       let paymentMethod = 'pix';
 
-      const totalEl = el('strong', { style: 'font-size: 1.15rem;' });
+      const subtotalEl = el('strong', { text: money(0) });
+      const shipEl = el('span', { text: money(18.9) });
+      const totalEl = el('strong', { text: money(0) });
+      const footerTotalEl = el('strong', { text: money(0) });
+
       const refreshTotals = () => {
         const sub = state.cart.reduce((s, i) => s + i.qty * i.unit_price, 0);
         const ship = deliveryMethod === 'pickup' ? 0 : 18.9;
-        totalEl.textContent = `Total: ${money(sub + ship)}`;
+        subtotalEl.textContent = money(sub);
+        shipEl.textContent = ship === 0 ? t('cartFree') : money(ship);
+        totalEl.textContent = money(sub + ship);
+        footerTotalEl.textContent = money(sub + ship);
       };
+
+      const thumbs = [
+        ['#6366f1', '#8b5cf6'],
+        ['#0ea5e9', '#22d3ee'],
+        ['#f59e0b', '#f43f5e'],
+        ['#10b981', '#14b8a6'],
+        ['#8b5cf6', '#ec4899']
+      ];
 
       const renderItems = () => {
         itemsWrap.replaceChildren(
-          ...state.cart.map((item, idx) =>
-            el('div', { className: 'lsw-order-item-row' }, [
-              el('span', { text: `${item.name} (${money(item.unit_price)})` }),
-              el('input', {
-                type: 'number',
-                min: '1',
-                className: 'lsw-input lsw-input-sm',
-                value: item.qty,
-                'aria-label': item.name,
-                onChange: (e) => {
-                  state.cart[idx].qty = Math.max(1, Number(e.target.value));
-                  saveCart();
+          ...state.cart.map((item, idx) => {
+            const qtyEl = el('span', { className: 'lsw-qty-value', text: String(item.qty) });
+            const lineEl = el('strong', { className: 'lsw-cart-item-total', text: money(item.qty * item.unit_price) });
+            const minusBtn = el('button', {
+              type: 'button',
+              className: 'lsw-qty-btn',
+              text: '−',
+              'aria-label': t('cartMinus'),
+              onClick: () => {
+                if (item.qty <= 1) return;
+                item.qty -= 1;
+                saveCart();
+                qtyEl.textContent = String(item.qty);
+                lineEl.textContent = money(item.qty * item.unit_price);
+                minusBtn.disabled = item.qty <= 1;
+                plusBtn.disabled = Boolean(item.available && item.qty >= item.available);
+                refreshTotals();
+              }
+            });
+            const plusBtn = el('button', {
+              type: 'button',
+              className: 'lsw-qty-btn',
+              text: '+',
+              'aria-label': t('cartPlus'),
+              onClick: () => {
+                const max = item.available || 99;
+                if (item.qty >= max) return;
+                item.qty += 1;
+                saveCart();
+                qtyEl.textContent = String(item.qty);
+                lineEl.textContent = money(item.qty * item.unit_price);
+                minusBtn.disabled = item.qty <= 1;
+                plusBtn.disabled = item.qty >= max;
+                refreshTotals();
+              }
+            });
+            minusBtn.disabled = item.qty <= 1;
+            plusBtn.disabled = Boolean(item.available && item.qty >= item.available);
+
+            const hash = Array.from(String(item.name)).reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+            const thumb = thumbs[hash % thumbs.length];
+            const removeBtn = el('button', {
+              type: 'button',
+              className: 'lsw-icon-btn lsw-cart-remove',
+              'aria-label': t('cartRemove'),
+              onClick: () => {
+                state.cart.splice(idx, 1);
+                saveCart();
+                if (!state.cart.length) {
+                  dialog.close();
+                  render();
+                } else {
+                  renderItems();
                   refreshTotals();
                 }
+              }
+            }, [icon('trash', 16)]);
+
+            return el('div', { className: 'lsw-cart-item' }, [
+              el('div', {
+                className: 'lsw-cart-thumb',
+                'aria-hidden': 'true',
+                style: 'background: linear-gradient(135deg, ' + thumb[0] + ', ' + thumb[1] + ')',
+                text: String(item.name).trim().charAt(0).toUpperCase() || '•'
               }),
-              el('strong', { text: money(item.qty * item.unit_price) }),
-              el('button', {
-                type: 'button',
-                className: 'lsw-btn lsw-btn-danger lsw-btn-sm',
-                text: '✕',
-                onClick: () => {
-                  state.cart.splice(idx, 1);
-                  saveCart();
-                  if (!state.cart.length) {
-                    dialog.close();
-                    render();
-                  } else {
-                    renderItems();
-                    refreshTotals();
-                  }
-                }
-              })
-            ])
-          )
+              el('div', { className: 'lsw-cart-item-main' }, [
+                el('div', { className: 'lsw-cart-item-name', text: item.name }),
+                el('div', { className: 'lsw-cart-item-unit', text: t('cartUnit') + ': ' + money(item.unit_price) })
+              ]),
+              el('div', { className: 'lsw-cart-item-controls' }, [
+                el('div', { className: 'lsw-qty' }, [minusBtn, qtyEl, plusBtn]),
+                lineEl
+              ]),
+              removeBtn
+            ]);
+          })
         );
       };
       renderItems();
       refreshTotals();
 
-      const nameInput = el('input', { id: 'cart-name', type: 'text', className: 'lsw-input', required: true, autocomplete: 'name' });
-      const phoneInput = el('input', { id: 'cart-phone', type: 'tel', className: 'lsw-input', required: true, autocomplete: 'tel', placeholder: '5511999990000' });
-      const emailInput = el('input', { id: 'cart-email', type: 'email', className: 'lsw-input', autocomplete: 'email' });
-      const addrInput = el('textarea', { id: 'cart-addr', className: 'lsw-textarea', autocomplete: 'street-address' });
+      const nameInput = el('input', { id: 'cart-name', type: 'text', className: 'lsw-input', required: true, autocomplete: 'name', placeholder: 'Ej: María Silva' });
+      const phoneInput = el('input', { id: 'cart-phone', type: 'tel', className: 'lsw-input', required: true, autocomplete: 'tel', inputmode: 'tel', placeholder: '5511999990000' });
+      const emailInput = el('input', { id: 'cart-email', type: 'email', className: 'lsw-input', autocomplete: 'email', inputmode: 'email', placeholder: 'correo@ejemplo.com' });
+      const addrInput = el('textarea', { id: 'cart-addr', className: 'lsw-textarea', autocomplete: 'street-address', placeholder: 'Calle, número, barrio y ciudad' });
+
+      const deliveryFieldset = el('fieldset', { className: 'lsw-fieldset lsw-cart-fieldset' }, [
+        el('legend', { text: t('deliveryFieldset') }),
+        el('div', { className: 'lsw-radio-grid' }, [
+          el('label', { className: 'lsw-radio-card' }, [
+            el('input', { type: 'radio', name: 'cart_delivery', value: 'delivery', checked: true, onChange: () => { deliveryMethod = 'delivery'; refreshTotals(); } }),
+            el('span', { text: deliveryOptionText() })
+          ]),
+          el('label', { className: 'lsw-radio-card' }, [
+            el('input', { type: 'radio', name: 'cart_delivery', value: 'pickup', onChange: () => { deliveryMethod = 'pickup'; refreshTotals(); } }),
+            el('span', { text: pickupOptionText() })
+          ])
+        ])
+      ]);
+
+      const paymentFieldset = el('fieldset', { className: 'lsw-fieldset lsw-cart-fieldset' }, [
+        el('legend', { text: t('paymentFieldset') }),
+        el('div', { className: 'lsw-radio-grid' }, [
+          el('label', { className: 'lsw-radio-card' }, [
+            el('input', { type: 'radio', name: 'cart_payment', value: 'pix', checked: true, onChange: () => { paymentMethod = 'pix'; } }),
+            el('span', { text: t('pixOption') })
+          ]),
+          el('label', { className: 'lsw-radio-card' }, [
+            el('input', { type: 'radio', name: 'cart_payment', value: 'card', onChange: () => { paymentMethod = 'card'; } }),
+            el('span', { text: t('cardOption') })
+          ])
+        ])
+      ]);
 
       return el('form', {
+        className: 'lsw-cart-form',
         onSubmit: async (e) => {
           e.preventDefault();
           try {
@@ -785,7 +885,12 @@
                 address: addrInput.value,
                 delivery_method: deliveryMethod,
                 payment_method: paymentMethod,
-                items: state.cart
+                items: state.cart.map((i) => ({
+                  product_id: i.product_id,
+                  variation_id: i.variation_id,
+                  qty: i.qty,
+                  unit_price: i.unit_price
+                }))
               }
             });
             state.cart = [];
@@ -799,54 +904,41 @@
           }
         }
       }, [
-        itemsWrap,
-        el('div', { className: 'lsw-field' }, [
-          el('label', { for: 'cart-name', text: t('fieldNameReq') }),
-          nameInput
-        ]),
-        el('div', { className: 'lsw-row-2' }, [
-          el('div', { className: 'lsw-field' }, [el('label', { for: 'cart-phone', text: 'WhatsApp *' }), phoneInput]),
-          el('div', { className: 'lsw-field' }, [el('label', { for: 'cart-email', text: 'E-mail' }), emailInput])
-        ]),
-        el('div', { className: 'lsw-field' }, [el('label', { for: 'cart-addr', text: t('fieldAddress') }), addrInput]),
-        el('fieldset', { className: 'lsw-fieldset' }, [
-          el('legend', { text: t('deliveryFieldset') }),
-          el('div', { className: 'lsw-radio-grid' }, [
-            el('label', { className: 'lsw-radio-card' }, [
-              el('input', {
-                type: 'radio', name: 'cart_delivery', value: 'delivery', checked: true,
-                onChange: () => { deliveryMethod = 'delivery'; refreshTotals(); }
-              }),
-              el('span', { text: deliveryOptionText() })
+        el('div', { className: 'lsw-cart-body' }, [
+          el('div', { className: 'lsw-cart-section' }, [
+            el('div', { className: 'lsw-cart-section-head' }, [
+              el('h2', { text: t('cartProducts') }),
+              el('span', { className: 'lsw-cart-section-count', text: state.cart.reduce((s, i) => s + i.qty, 0) + ' ' + t('unitsShort') })
             ]),
-            el('label', { className: 'lsw-radio-card' }, [
-              el('input', {
-                type: 'radio', name: 'cart_delivery', value: 'pickup',
-                onChange: () => { deliveryMethod = 'pickup'; refreshTotals(); }
-              }),
-              el('span', { text: pickupOptionText() })
+            itemsWrap
+          ]),
+          el('div', { className: 'lsw-cart-summary' }, [
+            el('div', { className: 'lsw-cart-summary-row' }, [el('span', { text: t('cartSubtotal') }), subtotalEl]),
+            el('div', { className: 'lsw-cart-summary-row' }, [el('span', { text: t('cartShipping') }), shipEl]),
+            el('div', { className: 'lsw-cart-summary-total' }, [el('span', { text: t('cartTotal') }), totalEl])
+          ]),
+          el('div', { className: 'lsw-cart-section' }, [
+            el('h2', { className: 'lsw-cart-section-title', text: t('cartCustomerTitle') }),
+            el('div', { className: 'lsw-cart-form-grid' }, [
+              el('div', { className: 'lsw-field lsw-span-2' }, [el('label', { for: 'cart-name', text: t('fieldNameReq') }), nameInput]),
+              el('div', { className: 'lsw-field lsw-span-2' }, [el('label', { for: 'cart-phone', text: 'WhatsApp *' }), phoneInput]),
+              el('div', { className: 'lsw-field lsw-span-2' }, [el('label', { for: 'cart-email', text: 'E-mail' }), emailInput]),
+              el('div', { className: 'lsw-field lsw-span-2' }, [el('label', { for: 'cart-addr', text: t('fieldAddress') }), addrInput])
             ])
-          ])
+          ]),
+          deliveryFieldset,
+          paymentFieldset
         ]),
-        el('fieldset', { className: 'lsw-fieldset' }, [
-          el('legend', { text: t('paymentFieldset') }),
-          el('div', { className: 'lsw-radio-grid' }, [
-            el('label', { className: 'lsw-radio-card' }, [
-              el('input', { type: 'radio', name: 'cart_payment', value: 'pix', checked: true, onChange: () => { paymentMethod = 'pix'; } }),
-              el('span', { text: t('pixOption') })
-            ]),
-            el('label', { className: 'lsw-radio-card' }, [
-              el('input', { type: 'radio', name: 'cart_payment', value: 'card', onChange: () => { paymentMethod = 'card'; } }),
-              el('span', { text: t('cardOption') })
-            ])
-          ])
-        ]),
-        el('div', { className: 'lsw-btn-row', style: 'justify-content: space-between; margin-top: 1rem;' }, [
-          totalEl,
-          el('button', { type: 'submit', className: 'lsw-btn lsw-btn-success', text: t('confirmPayBtn') })
+        el('div', { className: 'lsw-cart-footer' }, [
+          el('div', { className: 'lsw-cart-footer-row' }, [
+            el('span', { text: t('cartTotal') }),
+            footerTotalEl
+          ]),
+          el('button', { type: 'submit', className: 'lsw-btn lsw-btn-primary lsw-cart-checkout', text: t('confirmPayBtn') }),
+          el('p', { className: 'lsw-cart-secure', text: t('cartSecureNote') })
         ])
       ]);
-    });
+    }, { className: 'lsw-cart-dialog' });
   }
 
   // ==================== VIEW 2: LIVE SALES PANEL ====================
@@ -963,7 +1055,7 @@
               }
             });
             dialog.close();
-            showToast(t('badgeFlashOffer'));
+            showToast(translateOfferBadge(badgeSelect.value));
             await loadAndRender();
           } catch (err) {
             showToast(err.message, 'error');
@@ -1115,14 +1207,14 @@
           el('span', { className: 'lsw-pulse-dot', 'aria-hidden': 'true' }),
           el('span', { text: `${t('streamLiveNow')} · ${currentEvent ? currentEvent.channel : 'Instagram'}` })
         ]),
-        el('span', { className: 'lsw-stream-viewers', text: `👁️ ${t('streamViewers')}` })
+        el('span', { className: 'lsw-stream-viewers' }, [icon('eye', 15), ` ${t('streamViewers')}`])
       ]),
       featured
         ? el('div', { className: 'lsw-stream-spotlight' }, [
             buildProductSvg(featured.name, 52),
             el('div', {}, [
               el('div', { style: 'font-size:0.74rem;color:#fbcfe8;font-weight:700;', text: t('streamFeatured') }),
-              el('strong', { text: featured.name }),
+              el('strong', { className: 'lsw-stream-featured-name', text: featured.name }),
               el('div', {
                 style: 'font-size:0.86rem;color:#e0e7ff;',
                 text: `${money(featured.offer_price || featured.price)} · ${formatStockLabel(featured.available_stock, featured.reserved_quantity)}`
@@ -1184,286 +1276,503 @@
     return el('span', { className: 'lsw-badge lsw-badge-warn', text: `⏳ ${t('pending')}` });
   }
 
-  function renderActiveOrdersSection() {
-    // Sort: active/awaiting Pix first, then expired, then paid, then cancelled
-    const priority = (o) => {
-      if (o.status === 'processing' || o.status === 'completed') return 2;
-      if (o.status === 'cancelled') return 3;
-      const rem = formatRemaining(o.reservation_expiry);
-      return rem.expired ? 1 : 0;
+/* ---------------- Live control room: queue, status and rail ---------------- */
+  function liveOrderIsOpen(order) {
+    return order.status === 'pending' || order.status === 'on-hold';
+  }
+
+  function liveOrderIsPaid(order) {
+    return order.status === 'processing' || order.status === 'completed';
+  }
+
+  function liveOrderIsExpired(order) {
+    if (!liveOrderIsOpen(order) || !order.reservation_expiry) return false;
+    return formatRemaining(order.reservation_expiry).expired;
+  }
+
+  function liveOrderPriority(order) {
+    if (liveOrderIsExpired(order)) return 1;
+    if (liveOrderIsOpen(order)) return 0;
+    if (liveOrderIsPaid(order)) return 2;
+    return 3;
+  }
+
+  function liveOrderExpiryMs(order) {
+    if (!order.reservation_expiry) return null;
+    const ms = Date.parse(order.reservation_expiry.replace(' ', 'T') + 'Z') - Date.now();
+    return Number.isNaN(ms) ? null : ms;
+  }
+
+  function liveOrderMatchesFilter(order, filter) {
+    const open = liveOrderIsOpen(order);
+    const expired = liveOrderIsExpired(order);
+    const ms = liveOrderExpiryMs(order);
+    if (filter === 'all') return true;
+    if (filter === 'pending') return open && !expired && (ms === null || ms > 5 * 60 * 1000);
+    if (filter === 'expiring') return open && !expired && ms !== null && ms <= 5 * 60 * 1000;
+    if (filter === 'expired') return expired;
+    if (filter === 'paid') return liveOrderIsPaid(order);
+    return true;
+  }
+
+  function getLiveFilterCounts() {
+    const counts = { all: state.liveOrders.length, pending: 0, expiring: 0, expired: 0, paid: 0 };
+    state.liveOrders.forEach((order) => {
+      if (liveOrderMatchesFilter(order, 'pending')) counts.pending += 1;
+      if (liveOrderMatchesFilter(order, 'expiring')) counts.expiring += 1;
+      if (liveOrderIsExpired(order)) counts.expired += 1;
+      if (liveOrderIsPaid(order)) counts.paid += 1;
+    });
+    return counts;
+  }
+
+  function getLiveKpis() {
+    const open = state.liveOrders.filter((order) => liveOrderIsOpen(order) && !liveOrderIsExpired(order));
+    const expiring = open.filter((order) => {
+      const ms = liveOrderExpiryMs(order);
+      return ms !== null && ms <= 5 * 60 * 1000;
+    });
+    const expired = state.liveOrders.filter((order) => liveOrderIsExpired(order));
+    const summary = (state.reports && state.reports.summary) || {};
+    const revenue = Number(summary.live_revenue || summary.revenue || 0);
+    return { active: open.length, expiring: expiring.length, expired: expired.length, revenue };
+  }
+
+  function initials(name) {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+
+  function copyText(text, label) {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) {
+      showToast(label);
+      return;
+    }
+    navigator.clipboard.writeText(text).then(
+      () => showToast(`${label} ✓`),
+      () => showToast(label)
+    );
+  }
+
+  function icon(name, size = 18, cls = '') {
+    const paths = {
+      live: '<path d="M4 12l8-5v10L4 12z"/>',
+      store: '<path d="M5 9l1.5-5h11L19 9"/><path d="M4 9h16l-1 11H5L4 9z"/><path d="M9 13v4M15 13v4"/>',
+      bag: '<path d="M6 8h12l-1 12H7L6 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
+      checkout: '<path d="M10 13a4 4 0 0 0 6 0l2-2a4 4 0 0 0-6-6l-1 1"/><path d="M14 11a4 4 0 0 0-6 0l-2 2a4 4 0 0 0 6 6l1-1"/>',
+      admin: '<path d="M4 19h16"/><rect x="5" y="11" width="3.5" height="6"/><rect x="11" y="7" width="3.5" height="10"/><rect x="17" y="13" width="2.5" height="4"/>',
+      cart: '<circle cx="9" cy="18" r="1.5"/><circle cx="17" cy="18" r="1.5"/><path d="M3 4h2l2.4 10.2h10.2L20 7H6"/>',
+      bolt: '<path d="M13 2L5 14h6l-1 8 8-12h-6l1-8z"/>',
+      user: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.5 3-6 7-6s7 2.5 7 6"/>',
+      copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+      whatsapp: '<path d="M20 11.5a8 8 0 0 1-11.8 7.1L4 20l1.4-4.2A8 8 0 1 1 20 11.5z"/><path d="M8.5 9.5c.5 1.5 1 2.5 2 3"/>',
+      clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+      alert: '<path d="M12 3l9 16H3L12 3z"/><path d="M12 9v4.5M12 17.5v.5"/>',
+      wallet: '<path d="M4 7h13a3 3 0 0 1 3 3v8H7a4 4 0 0 1-4-4V7z"/><path d="M4 10h14"/><circle cx="16.5" cy="14" r="1"/>',
+      users: '<circle cx="9" cy="9" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 6.5a3 3 0 0 1 0 5.8M17.5 14.7c2 .7 3.5 2.8 3.5 5.3"/>',
+      plus: '<path d="M12 5v14M5 12h14"/>',
+      edit: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M14 6l4 4"/>',
+      check: '<path d="M4 12l5 5L20 6"/>',
+      trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+      external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>',
+      eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="3"/>'
     };
-    const sortedOrders = [...state.liveOrders].sort((a, b) => priority(a) - priority(b));
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.innerHTML = paths[name] || paths.check;
+    if (cls) svg.setAttribute('class', cls);
+    return svg;
+  }
 
-    const orderCards = sortedOrders.length
-      ? sortedOrders.map((order) => {
-          const isOpen = order.status === 'pending' || order.status === 'on-hold';
-          const rem = formatRemaining(order.reservation_expiry);
-          const draftItems = order.items.map((it) => Object.assign({}, it));
+  function renderLiveKpis() {
+    const data = getLiveKpis();
+    const cards = [
+      { key: 'active', label: t('kpiActive'), value: String(data.active), sub: t('kpiActiveSub'), icon: 'users', tone: 'is-clock' },
+      { key: 'expiring', label: t('kpiExpiring'), value: String(data.expiring), sub: t('kpiExpiringSub'), icon: 'clock', tone: 'is-live' },
+      { key: 'expired', label: t('kpiExpired'), value: String(data.expired), sub: t('kpiExpiredSub'), icon: 'alert', tone: 'is-alert' },
+      { key: 'revenue', label: t('kpiLiveRevenue'), value: money(data.revenue), sub: t('kpiRevenueSub'), icon: 'wallet', tone: 'is-wallet' }
+    ];
+    return el('div', { className: 'lsw-live-kpi-grid' }, cards.map((card) =>
+      el('div', { className: 'lsw-live-kpi' }, [
+        el('div', { className: `lsw-live-kpi-icon ${card.tone}` }, [icon(card.icon, 19)]),
+        el('div', { className: 'lsw-live-kpi-body' }, [
+          el('div', { className: 'lsw-live-kpi-label', text: card.label }),
+          el('div', { className: 'lsw-live-kpi-value', text: card.value }),
+          el('div', { className: 'lsw-live-kpi-sub', text: card.sub })
+        ])
+      ])
+    ));
+  }
 
-          const itemsContainer = el('div', { className: 'lsw-order-items-edit' });
-          const renderDraftItems = () => {
-            itemsContainer.replaceChildren(
-              ...draftItems.map((it, idx) =>
-                el('div', { className: 'lsw-order-item-row' }, [
-                  el('strong', { text: it.name }),
-                  el('input', {
-                    type: 'number',
-                    min: '1',
-                    className: 'lsw-input lsw-input-sm',
-                    value: it.qty,
-                    disabled: !isOpen,
-                    'aria-label': it.name,
-                    onChange: (e) => { draftItems[idx].qty = Math.max(1, Number(e.target.value)); }
-                  }),
-                  el('input', {
-                    type: 'number',
-                    step: '0.01',
-                    min: '0',
-                    className: 'lsw-input lsw-input-sm',
-                    value: Number(it.unit_price).toFixed(2),
-                    disabled: !isOpen,
-                    'aria-label': it.name,
-                    onChange: (e) => { draftItems[idx].unit_price = Math.max(0, Number(e.target.value)); }
-                  }),
-                  isOpen
-                    ? el('button', {
-                        type: 'button',
-                        className: 'lsw-btn lsw-btn-danger lsw-btn-sm',
-                        text: '✕',
-                        onClick: () => {
-                          if (draftItems.length <= 1) return;
-                          draftItems.splice(idx, 1);
-                          renderDraftItems();
-                        }
-                      })
-                    : el('span', { className: 'lsw-badge lsw-badge-success', text: money(it.line_total) })
-                ])
-              )
-            );
-          };
-          renderDraftItems();
-
-          const fullCheckoutUrl = new URL(order.checkout_url || `?view=checkout&token=${order.checkout_token}`, window.location.href).href;
-          const waText = encodeURIComponent(
-            `Olá ${order.customer_name}! ${order.order_number} (${money(order.total)}): ${fullCheckoutUrl}`
-          );
-          const cleanPhone = (order.customer_phone || '').replace(/\D/g, '');
-          const waUrl = `https://wa.me/${cleanPhone}?text=${waText}`;
-
-          return el('article', { className: 'lsw-live-order-card' }, [
-            el('div', { className: 'lsw-live-order-top' }, [
-              el('div', {}, [
-                el('div', { className: 'lsw-btn-row' }, [
-                  el('strong', { style: 'font-size:1.03rem;', text: `${order.order_number} · ${order.customer_name}` }),
-                  order.customer_instagram ? el('span', { className: 'lsw-badge lsw-badge-primary', text: order.customer_instagram }) : null,
-                  buildOrderStatusBadge(order)
-                ]),
-                el('div', { className: 'lsw-hint', text: `WhatsApp: ${order.customer_phone || '—'} · Total: ${money(order.total)}` })
-              ]),
-              el('div', { className: 'lsw-order-inline-actions' }, [
-                isOpen
-                  ? el('span', {
-                      className: `lsw-badge ${rem.expired ? 'lsw-badge-expired' : 'lsw-badge-live'}`,
-                      dataset: { expiry: order.reservation_expiry || '' },
-                      text: rem.expired ? `⚠ ${rem.text}` : `⏳ ${rem.text}`
-                    })
-                  : null,
-                el('button', {
-                  type: 'button',
-                  className: 'lsw-btn lsw-btn-primary lsw-btn-sm',
-                  text: `🔗 ${t('copyLink')}`,
-                  onClick: () => {
-                    navigator.clipboard?.writeText(fullCheckoutUrl);
-                    showToast(`${t('copyLink')} ✓`);
-                  }
-                })
-              ])
-            ]),
-            itemsContainer,
-            el('div', { className: 'lsw-btn-row' }, [
-              isOpen
-                ? el('button', {
-                    type: 'button',
-                    className: 'lsw-btn lsw-btn-sm',
-                    text: t('saveItems'),
-                    onClick: async () => {
-                      try {
-                        await api(`/live-orders/${order.id}`, { method: 'PATCH', body: { items: draftItems } });
-                        showToast(`${order.order_number} ✓`);
-                        await loadAndRender();
-                      } catch (err) {
-                        showToast(err.message, 'error');
-                      }
-                    }
-                  })
-                : null,
-              isOpen
-                ? el('button', {
-                    type: 'button',
-                    className: 'lsw-btn lsw-btn-sm',
-                    text: t('extend15'),
-                    onClick: async () => {
-                      await api(`/live-orders/${order.id}`, { method: 'PATCH', body: { extend_minutes: 15 } });
-                      showToast('+15 min ✓');
-                      await loadAndRender();
-                    }
-                  })
-                : null,
-              el('button', {
-                type: 'button',
-                className: 'lsw-btn lsw-btn-success lsw-btn-sm',
-                text: t('openCheckout'),
-                onClick: () => setView('checkout', { token: order.checkout_token })
-              }),
-              el('a', {
-                href: waUrl,
-                target: '_blank',
-                rel: 'noopener noreferrer',
-                className: 'lsw-btn lsw-btn-whatsapp lsw-btn-sm',
-                text: `💬 ${t('sendWhatsapp')}`
-              }),
-              el('button', {
-                type: 'button',
-                className: 'lsw-btn lsw-btn-sm',
-                text: `📩 ${t('copyDirect')}`,
-                onClick: () => {
-                  const directText = `${order.customer_name} — ${order.order_number} (${money(order.total)}): ${fullCheckoutUrl}`;
-                  navigator.clipboard?.writeText(directText);
-                  showToast('DM ✓');
-                }
-              }),
-              isOpen
-                ? el('button', {
-                    type: 'button',
-                    className: 'lsw-btn lsw-btn-danger lsw-btn-sm',
-                    text: t('cancelOrder'),
-                    onClick: async () => {
-                      await api(`/live-orders/${order.id}`, { method: 'DELETE' });
-                      showToast(`${order.order_number} ${t('cancelled')}`);
-                      await loadAndRender();
-                    }
-                  })
-                : null
-            ])
-          ]);
-        })
-      : [el('p', { className: 'lsw-subtitle', text: t('noLiveOrders') })];
-
-    return el('section', { className: 'lsw-card lsw-active-orders-panel' }, [
-      el('div', { className: 'lsw-card-header' }, [
-        el('h2', { className: 'lsw-card-title', text: `⚡ ${t('openBagsTitle')} (${state.liveOrders.length})` })
+  function renderQueueHeader() {
+    const counts = getLiveFilterCounts();
+    const filters = [
+      { id: 'all', label: t('filterAll') },
+      { id: 'pending', label: t('filterPending') },
+      { id: 'expiring', label: t('filterExpiring') },
+      { id: 'expired', label: t('filterExpired') },
+      { id: 'paid', label: t('filterPaid') }
+    ];
+    return el('div', { className: 'lsw-queue-head' }, [
+      el('div', { className: 'lsw-queue-heading' }, [
+        el('h2', { className: 'lsw-queue-title' }, [
+          el('span', { className: 'lsw-live-dot', 'aria-hidden': 'true' }),
+          t('openBagsTitle')
+        ]),
+        el('div', { className: 'lsw-queue-sub' }, `${state.liveOrders.length} ${t('ordersInLive')} · ${t('liveUpdated')}`)
       ]),
-      el('div', { className: 'lsw-order-list' }, orderCards)
+      el('div', { className: 'lsw-queue-tools' }, [
+        el('div', { className: 'lsw-filters', role: 'group', 'aria-label': t('filterByStatus') }, filters.map((filter) =>
+          el('button', {
+            type: 'button',
+            className: 'lsw-filter',
+            'aria-pressed': state.liveFilter === filter.id ? 'true' : 'false',
+            onClick: () => {
+              state.liveFilter = filter.id;
+              const card = document.querySelector('.lsw-live-dashboard .lsw-queue-card');
+              if (card) card.replaceWith(renderQueueCard());
+              else render();
+            }
+          }, [
+            el('span', { text: filter.label }),
+            el('span', { className: 'lsw-filter-count', text: String(counts[filter.id] || 0) })
+          ])
+        )),
+        el('span', { className: 'lsw-live-clock' }, [
+          el('span', { className: 'lsw-pulse-dot', 'aria-hidden': 'true' }),
+          el('span', { 'data-live-clock': '1', text: new Date().toLocaleTimeString(document.documentElement.lang || 'es') }),
+          el('span', { text: t('liveClock') })
+        ])
+      ])
+    ]);
+  }
+
+  function renderOrderCard(order) {
+    const isOpen = liveOrderIsOpen(order);
+    const expired = liveOrderIsExpired(order);
+    const paid = liveOrderIsPaid(order);
+    const canEdit = isOpen && !expired;
+    const rem = formatRemaining(order.reservation_expiry);
+    const noExpiry = !order.reservation_expiry;
+    const duration = Number(order.reservation_duration) || 900;
+    const remainingMs = noExpiry ? duration * 1000 : rem.ms;
+    const width = Math.max(0, Math.min(100, (remainingMs / (duration * 1000)) * 100));
+    const isWarning = !expired && !noExpiry && rem.ms <= 5 * 60 * 1000;
+    const statusText = expired ? t('expiredStatus') : (paid ? t('paid') : t('pending'));
+    const statusTone = expired ? 'expired' : (paid ? 'paid' : 'pending');
+    const statusPill = el('span', {
+      className: 'lsw-status-pill',
+      dataset: { liveStatus: '1', tone: statusTone },
+      text: statusText
+    });
+    const draftItems = order.items.map((item) => Object.assign({}, item));
+    const totalQty = draftItems.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+    const fullCheckoutUrl = new URL(order.checkout_url || `?view=checkout&token=${order.checkout_token}`, window.location.href).href;
+    const cleanPhone = (order.customer_phone || '').replace(/\D/g, '');
+    const waText = encodeURIComponent(`Olá ${order.customer_name}! ${order.order_number} (${money(order.total)}): ${fullCheckoutUrl}`);
+    const waUrl = `https://wa.me/${cleanPhone}?text=${waText}`;
+    const itemsContainer = el('div', { className: 'lsw-order-items' });
+
+    const renderDraftItems = () => {
+      itemsContainer.replaceChildren(...draftItems.map((item, idx) => {
+        const qty = Math.max(1, Number(item.qty) || 1);
+        const unit = Number(item.unit_price) || 0;
+        return el('div', { className: 'lsw-order-item' }, [
+          el('div', { className: 'lsw-item-thumb' }, [buildProductSvg(item.name || '', 26)]),
+          el('div', { className: 'lsw-item-info' }, [
+            el('div', { className: 'lsw-item-name', text: item.name }),
+            el('div', { className: 'lsw-item-variant', text: `${item.variant_label ? item.variant_label + ' · ' : ''}${money(unit)} ${t('unitPriceShort')}` })
+          ]),
+          el('div', { className: 'lsw-qty' }, [
+            el('button', {
+              type: 'button',
+              'aria-label': '-',
+              onClick: () => {
+                if (!canEdit || qty <= 1) return;
+                draftItems[idx].qty = qty - 1;
+                renderDraftItems();
+              }
+            }, '−'),
+            el('input', {
+              type: 'number',
+              min: '1',
+              value: qty,
+              disabled: !canEdit,
+              'aria-label': `${item.name} ${t('qty')}`,
+              onChange: (event) => { draftItems[idx].qty = Math.max(1, Number(event.target.value) || 1); }
+            }),
+            el('button', {
+              type: 'button',
+              'aria-label': '+',
+              onClick: () => {
+                if (!canEdit) return;
+                draftItems[idx].qty = qty + 1;
+                renderDraftItems();
+              }
+            }, '+')
+          ]),
+          el('div', { className: 'lsw-item-total' }, [money(unit * qty)]),
+          el('button', {
+            type: 'button',
+            className: 'lsw-item-remove',
+            'aria-label': t('removeItem'),
+            title: t('removeItem'),
+            dataset: { orderAction: 'remove-item' },
+            onClick: () => {
+              if (!canEdit || draftItems.length <= 1) return;
+              draftItems.splice(idx, 1);
+              renderDraftItems();
+            }
+          }, [icon('trash', 14)])
+        ]);
+      }));
+    };
+    renderDraftItems();
+
+    const countdownAttrs = noExpiry
+      ? { className: 'lsw-countdown is-neutral', text: t('noReservation') }
+      : {
+          className: 'lsw-countdown',
+          dataset: { expiry: order.reservation_expiry },
+          text: `${expired ? '⚠ ' : '⏳ '}${rem.text}`
+        };
+
+    return el('article', {
+      className: `lsw-live-order-card lsw-order-card${expired ? ' is-expired' : ''}${paid ? ' is-paid' : ''}${order.status === 'cancelled' ? ' is-cancelled' : ''}`,
+      dataset: {
+        orderId: order.id,
+        orderStatus: order.status,
+        orderExpiry: order.reservation_expiry || '',
+        orderDuration: duration
+      }
+    }, [
+      el('div', { className: 'lsw-order-head' }, [
+        el('div', { className: 'lsw-customer' }, [
+          el('div', { className: 'lsw-avatar', 'aria-hidden': 'true', text: initials(order.customer_name) }),
+          el('div', { className: 'lsw-customer-meta' }, [
+            el('div', { className: 'lsw-order-title' }, [
+              el('span', { className: 'lsw-order-id', text: order.order_number }),
+              el('span', { text: order.customer_name || t('unknownCustomer') }),
+              statusPill
+            ]),
+            el('div', { className: 'lsw-order-sub' }, [
+              order.customer_instagram ? el('span', { text: `@${String(order.customer_instagram).replace(/^@/, '')}` }) : null,
+              el('span', { className: 'lsw-dot', text: '·' }),
+              el('span', { text: order.customer_phone || '—' }),
+              el('span', { className: 'lsw-dot', text: '·' }),
+              el('span', { text: `${totalQty} ${t('unitsShort')}` })
+            ])
+          ])
+        ]),
+        ...(isOpen && !expired ? [el('div', { className: 'lsw-order-head-side' }, [
+          el('button', {
+            type: 'button',
+            className: 'lsw-btn lsw-btn-primary lsw-btn-sm',
+            onClick: () => copyText(fullCheckoutUrl, t('copyLink'))
+          }, [icon('copy', 15), ` ${t('copyLink')}`]),
+          el('span', countdownAttrs)
+        ])] : [])
+      ]),
+      el('div', { className: 'lsw-expiry-track' }, [
+        el('div', {
+          className: `lsw-expiry-fill${expired ? ' is-danger' : ''}${isWarning ? ' is-warning' : ''}${noExpiry ? ' is-neutral' : ''}`,
+          dataset: { 'expiry-fill': '1' },
+          style: `width:${width}%`
+        })
+      ]),
+      itemsContainer,
+      el('div', { className: 'lsw-order-foot' }, [
+        el('div', { className: 'lsw-order-total' }, [
+          el('span', { text: t('orderTotalLabel') }),
+          el('strong', { text: money(order.total) })
+        ]),
+        el('div', { className: 'lsw-order-actions' }, [
+          canEdit ? el('button', {
+            type: 'button',
+            className: 'lsw-btn lsw-btn-sm',
+            text: t('saveItems'),
+            dataset: { orderAction: 'save-items' },
+            onClick: async () => {
+              try {
+                await api(`/live-orders/${order.id}`, { method: 'PATCH', body: { items: draftItems } });
+                showToast(`${order.order_number} ✓`);
+                await loadAndRender();
+              } catch (error) { showToast(error.message, 'error'); }
+            }
+          }) : null,
+          canEdit ? el('button', {
+            type: 'button',
+            className: 'lsw-btn lsw-btn-sm',
+            text: t('extend15'),
+            dataset: { orderAction: 'extend' },
+            onClick: async () => {
+              try {
+                await api(`/live-orders/${order.id}`, { method: 'PATCH', body: { extend_minutes: 15 } });
+                showToast('+15 min ✓');
+                await loadAndRender();
+              } catch (error) { showToast(error.message, 'error'); }
+            }
+          }) : null,
+          el('a', {
+            href: waUrl,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            className: 'lsw-btn lsw-btn-whatsapp lsw-btn-sm'
+          }, [icon('whatsapp', 15), ` ${t('sendWhatsapp')}`]),
+          el('button', {
+            type: 'button',
+            className: `lsw-btn lsw-btn-danger lsw-btn-sm${isOpen ? '' : ' is-hidden'}`,
+            text: t('cancelOrder'),
+            onClick: async () => {
+              try {
+                await api(`/live-orders/${order.id}`, { method: 'DELETE' });
+                showToast(`${order.order_number} ${t('cancelled')}`);
+                await loadAndRender();
+              } catch (error) { showToast(error.message, 'error'); }
+            }
+          })
+        ])
+      ])
+    ]);
+  }
+
+  function renderQueueCard() {
+    const visible = state.liveOrders
+      .filter((order) => liveOrderMatchesFilter(order, state.liveFilter))
+      .sort((a, b) => liveOrderPriority(a) - liveOrderPriority(b));
+    const list = el('div', { className: 'lsw-order-list' }, visible.length
+      ? visible.map((order) => renderOrderCard(order))
+      : [el('div', { className: 'lsw-queue-empty', text: state.liveFilter === 'all' ? t('noLiveOrders') : t('queueEmpty') })]);
+    return el('div', { className: 'lsw-queue-card' }, [
+      renderQueueHeader(),
+      list
+    ]);
+  }
+
+  function renderOffersRail() {
+    const offers = state.offers.slice(0, 4);
+    return el('div', { className: 'lsw-rail-card' }, [
+      el('div', { className: 'lsw-rail-head' }, [
+        el('div', {}, [
+          el('h3', { className: 'lsw-rail-title', text: t('activeOffersTitle') }),
+          el('div', { className: 'lsw-rail-sub', text: t('activeOffersSub') })
+        ]),
+        el('button', { type: 'button', className: 'lsw-btn lsw-btn-sm', text: t('newOfferBtn'), onClick: openOfferModal })
+      ]),
+      offers.length
+        ? el('div', { className: 'lsw-offer-list' }, offers.map((offer) => {
+            const product = state.products.find((item) => Number(item.id) === Number(offer.product_id));
+            return el('div', { className: 'lsw-offer' }, [
+              el('span', { className: 'lsw-offer-dot', 'aria-hidden': 'true' }),
+              el('div', { className: 'lsw-offer-info' }, [
+                el('div', { className: 'lsw-offer-name', text: product ? product.name : `#${offer.product_id}` }),
+                el('div', { className: 'lsw-offer-meta', text: `${translateOfferBadge(offer.badge)} · ${formatStockLabel(product?.available_stock, product?.reserved_quantity)}` })
+              ]),
+              el('span', { className: 'lsw-offer-price', text: money(offer.offer_price) })
+            ]);
+          }))
+        : el('p', { className: 'lsw-rail-empty', text: t('noOffersLive') })
     ]);
   }
 
   function renderLiveView() {
-    const currentEvent = state.events.find((e) => Number(e.id) === Number(state.selectedEventId)) || state.events[0];
+    const currentEvent = state.events.find((event) => Number(event.id) === Number(state.selectedEventId)) || state.events[0];
     const productOpts = buildProductOptionList();
     if (!state.quickProductKey && productOpts.length) {
       state.quickProductKey = productOpts[0].value;
     }
 
-    const eventSelect = el('select', {
-      id: 'lsw-live-event',
-      className: 'lsw-select',
-      onChange: (e) => {
-        state.selectedEventId = Number(e.target.value);
-        loadAndRender();
-      }
-    }, state.events.map((ev) =>
-      el('option', {
-        value: ev.id,
-        selected: currentEvent && Number(ev.id) === Number(currentEvent.id),
-        text: `${ev.title} (${ev.channel}) — ${ev.status === 'live' ? '🔴 ' + t('liveBadge') : ev.status}`
-      })
-    ));
-
     const custSelect = el('select', {
       id: 'lsw-live-cust',
       className: 'lsw-select',
       required: true,
-      onChange: (e) => { state.quickCustomerId = Number(e.target.value); }
-    }, state.customers.map((c) =>
+      onChange: (event) => { state.quickCustomerId = Number(event.target.value); }
+    }, state.customers.map((customer) =>
       el('option', {
-        value: c.id,
-        selected: Number(c.id) === Number(state.quickCustomerId),
-        text: `${c.name}${c.instagram ? ' (' + c.instagram + ')' : ''} — ${c.phone || '—'}`
+        value: customer.id,
+        selected: Number(customer.id) === Number(state.quickCustomerId),
+        text: customer.name
       })
     ));
-
-    const chosenOpt = productOpts.find((o) => o.value === state.quickProductKey) || productOpts[0];
-
-    const priceInput = el('input', {
-      id: 'lsw-live-price',
-      type: 'number',
-      step: '0.01',
-      min: '0.01',
-      required: true,
-      className: 'lsw-input',
-      value: chosenOpt ? String(chosenOpt.price.toFixed(2)) : '0.00'
-    });
 
     const prodSelect = el('select', {
       id: 'lsw-live-prod',
       className: 'lsw-select',
-      onChange: () => {
-        state.quickProductKey = prodSelect.value;
-        const chosen = productOpts.find((o) => o.value === prodSelect.value);
+      onChange: (event) => {
+        state.quickProductKey = event.target.value;
+        const chosen = productOpts.find((option) => option.value === prodSelect.value);
         if (chosen) priceInput.value = chosen.price.toFixed(2);
       }
-    }, productOpts.map((o) =>
-      el('option', { value: o.value, selected: o.value === state.quickProductKey, text: o.label })
+    }, productOpts.map((option) =>
+      el('option', {
+        value: option.value,
+        selected: option.value === state.quickProductKey,
+        text: option.label
+      })
     ));
 
-    const customerChips = el('div', { className: 'lsw-chip-row' }, state.customers.slice(0, 6).map((c) =>
+    const customerChips = el('div', { className: 'lsw-chip-row' }, state.customers.slice(0, 6).map((customer) =>
       el('button', {
         type: 'button',
         className: 'lsw-chip',
-        'aria-pressed': Number(c.id) === Number(state.quickCustomerId) ? 'true' : 'false',
-        text: `👤 ${c.instagram || c.name}`,
+        'aria-pressed': Number(customer.id) === Number(state.quickCustomerId) ? 'true' : 'false',
+        text: `👤 ${customer.instagram || customer.name}`,
         onClick: () => {
-          state.quickCustomerId = Number(c.id);
-          custSelect.value = String(c.id);
+          state.quickCustomerId = Number(customer.id);
+          custSelect.value = String(customer.id);
           render();
         }
       })
     ));
 
-    const miniProds = el('div', { className: 'lsw-mini-prod-grid' }, productOpts.slice(0, 4).map((o) =>
+    const miniProds = el('div', { className: 'lsw-mini-prod-grid' }, productOpts.slice(0, 4).map((option) =>
       el('button', {
         type: 'button',
         className: 'lsw-mini-prod',
-        'aria-pressed': o.value === state.quickProductKey ? 'true' : 'false',
+        'aria-pressed': option.value === state.quickProductKey ? 'true' : 'false',
         onClick: () => {
-          state.quickProductKey = o.value;
-          prodSelect.value = o.value;
-          priceInput.value = o.price.toFixed(2);
+          state.quickProductKey = option.value;
+          prodSelect.value = option.value;
+          priceInput.value = option.price.toFixed(2);
           render();
         }
       }, [
-        buildProductSvg(o.product_name, 36),
+        buildProductSvg(option.product_name, 36),
         el('div', { style: 'min-width:0;' }, [
-          el('div', { style: 'font-weight:700;font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;', text: o.product_name }),
+          el('div', {
+            style: 'font-weight:700;font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;',
+            text: option.product_name
+          }),
           el('div', {
             className: 'lsw-hint',
             style: 'font-size:0.72rem;',
-            text: `${o.var_label ? o.var_label + ' · ' : ''}${money(o.price)} · ${formatStockLabel(o.avail, o.reserved)}`
+            text: `${option.var_label ? option.var_label + ' · ' : ''}${money(option.price)} · ${formatStockLabel(option.avail, option.reserved)}`
           })
         ])
       ])
     ));
 
+    const priceInput = el('input', { id: 'lsw-live-price', type: 'number', step: '0.01', min: '0', className: 'lsw-input', value: '0.00' });
     const qtyInput = el('input', { id: 'lsw-live-qty', type: 'number', min: '1', required: true, className: 'lsw-input', value: '1' });
     const notesInput = el('input', { id: 'lsw-live-notes', type: 'text', className: 'lsw-input' });
     const accCheck = el('input', { id: 'lsw-live-acc', type: 'checkbox', checked: true, style: 'width:18px;height:18px;accent-color:var(--lsw-primary);' });
 
     const manualForm = el('form', {
       className: 'lsw-card',
-      onSubmit: async (e) => {
-        e.preventDefault();
+      onSubmit: async (event) => {
+        event.preventDefault();
         if (!prodSelect.value || !custSelect.value) return;
-        const [pid, vid] = prodSelect.value.split(':').map(Number);
+        const [productId, variationId] = prodSelect.value.split(':').map(Number);
         try {
           await api('/live-orders', {
             method: 'POST',
@@ -1473,8 +1782,8 @@
               accumulate: accCheck.checked,
               notes: notesInput.value,
               items: [{
-                product_id: pid,
-                variation_id: vid,
+                product_id: productId,
+                variation_id: variationId,
                 qty: Number(qtyInput.value),
                 unit_price: Number(priceInput.value)
               }]
@@ -1482,15 +1791,14 @@
           });
           showToast('✓');
           await loadAndRender();
-        } catch (err) {
-          showToast(err.message, 'error');
+        } catch (error) {
+          showToast(error.message, 'error');
         }
       }
     }, [
       el('div', { className: 'lsw-card-header' }, [
         el('h2', { className: 'lsw-card-title', text: t('manualOrderTitle') })
       ]),
-      el('div', { className: 'lsw-field' }, [el('label', { for: 'lsw-live-event', text: t('selectEvent') }), eventSelect]),
       el('div', { className: 'lsw-field' }, [
         el('label', { text: t('quickCustomerLabel') }),
         customerChips,
@@ -1506,47 +1814,36 @@
         el('div', { className: 'lsw-field' }, [el('label', { for: 'lsw-live-qty', text: t('qtyLabel') }), qtyInput])
       ]),
       el('div', { className: 'lsw-field' }, [el('label', { for: 'lsw-live-notes', text: t('notesLabel') }), notesInput]),
-      el('label', { style: 'display:flex;align-items:center;gap:0.5rem;margin-bottom:1rem;cursor:pointer;font-size:0.88rem;' }, [
+      el('label', {
+        style: 'display:flex;align-items:center;gap:0.5rem;margin-bottom:1rem;cursor:pointer;font-size:0.88rem;',
+        for: 'lsw-live-acc'
+      }, [
         accCheck,
         el('span', { text: t('accumulateCheck') })
       ]),
-      el('button', { type: 'submit', className: 'lsw-btn lsw-btn-live', style: 'width:100%;', text: t('submitLiveOrder') })
+      el('button', { type: 'submit', className: 'lsw-btn lsw-btn-primary', style: 'width:100%;', text: t('submitLiveOrder') })
     ]);
 
-    const offersBar = state.offers.length
-      ? el('div', { className: 'lsw-card', style: 'margin-bottom:1rem;' }, [
-          el('div', { className: 'lsw-btn-row' }, [
-            el('strong', { text: t('activeOffersLabel') }),
-            ...state.offers.map((of) => {
-              const p = state.products.find((pr) => Number(pr.id) === Number(of.product_id));
-              const label = p ? p.name : `#${of.product_id}`;
-              return el('span', {
-                className: 'lsw-badge lsw-badge-live',
-                text: `${translateOfferBadge(of.badge)}: ${label} — ${money(of.offer_price)}`
-              });
-            })
-          ])
-        ])
-      : null;
-
-    return el('div', {}, [
+    return el('div', { className: 'lsw-live-dashboard' }, [
       el('div', { className: 'lsw-page-header' }, [
         el('div', {}, [
           el('h1', { text: t('liveTitle') }),
           el('p', { className: 'lsw-subtitle', text: t('liveSubtitle') })
         ]),
         el('div', { className: 'lsw-btn-row' }, [
-          el('button', { type: 'button', className: 'lsw-btn lsw-btn-live', text: t('newLiveBtn'), onClick: openNewEventModal }),
+          el('button', { type: 'button', className: 'lsw-btn lsw-btn-primary', text: t('newLiveBtn'), onClick: openNewEventModal }),
           el('button', { type: 'button', className: 'lsw-btn', text: t('newOfferBtn'), onClick: openOfferModal }),
           el('button', { type: 'button', className: 'lsw-btn', text: t('newCustomerBtn'), onClick: openNewCustomerModal })
         ])
       ]),
-      offersBar,
-      // Active orders prioritized at the top during live!
-      renderActiveOrdersSection(),
-      el('div', { className: 'lsw-live-layout' }, [
-        renderStreamSimulator(currentEvent, productOpts),
-        manualForm
+      renderLiveKpis(),
+      el('div', { className: 'lsw-live-grid' }, [
+        renderQueueCard(),
+        el('aside', { className: 'lsw-rail' }, [
+          renderStreamSimulator(currentEvent, productOpts),
+          renderOffersRail(),
+          manualForm
+        ])
       ])
     ]);
   }
@@ -2088,6 +2385,7 @@
   }
 
   function render() {
+    document.documentElement.lang = state.lang === 'es' ? 'es' : state.lang === 'en' ? 'en' : 'pt-BR';
     document.title = state.portalMode || state.view === 'portal'
       ? `${t('portalTitle')} — ${t('brandTitle')}`
       : `${t('brandTitle')} — ${t('liveTitle')}`;

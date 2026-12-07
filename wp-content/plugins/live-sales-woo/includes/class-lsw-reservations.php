@@ -267,7 +267,22 @@ class LSW_Reservations {
 			)
 		);
 
-		return $expires_at ? (string) $expires_at : null;
+		if ($expires_at) {
+			return (string) $expires_at;
+		}
+
+		// Once every hold for the order has lapsed, keep the last expiry so the
+		// dashboard can show the order as expired instead of an active-looking
+		// reservation with no countdown.
+		$last_expired = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT MAX(expires_at) FROM {$table} WHERE order_id = %d AND status = 'expired' AND expires_at < %s",
+				$order_id,
+				$now
+			)
+		);
+
+		return $last_expired ? (string) $last_expired : null;
 	}
 
 	/**
